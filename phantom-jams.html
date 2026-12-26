@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Phantom Jams: The Physics of Shockwave Traffic</title>
+<meta name="claude:search" content="An interactive ring-road traffic simulation showing how phantom jams and backward-moving shockwaves form. Tap a car to brake it, adjust density and reaction delay, and watch a space-time or flow-density diagram. Also known as stop-and-go wave or car-following model.">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);--bg:#060A12;--s:#0B111E;--s2:#111A2C;--line:#1E293B;--tx:#E2E8F0;--mu:#8A9BB5;--cy:#22D3EE;--vi:#8B5CF6}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--tx);font:14px/1.5 'IBM Plex Sans',system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1180px;margin:auto;padding:16px;display:grid;gap:12px;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr)}
+header{grid-column:1/-1}h1{font-size:22px;font-weight:600}header p{color:var(--mu)}
+.col{display:grid;gap:12px;align-content:start;min-width:0}
+section{background:var(--s);border:1px solid var(--line);border-radius:6px;padding:12px}
+canvas{display:block;width:100%;touch-action:manipulation}
+#ring{aspect-ratio:1;max-height:620px;cursor:pointer}#plot{height:230px}
+#metrics{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+#metrics b{display:block;font-size:24px;font-weight:500;color:var(--cy)}#metrics span,small{color:var(--mu)}
+button{font:inherit;color:var(--tx);background:var(--s2);border:1px solid var(--line);border-radius:4px;padding:8px 10px;cursor:pointer}
+button[aria-pressed=true]{border-color:var(--cy);color:var(--cy)}button:focus-visible,input:focus-visible{outline:2px solid var(--cy)}
+.row{display:flex;flex-wrap:wrap;gap:6px}
+label{display:flex;justify-content:space-between;margin-top:8px}
+input[type=range]{width:100%;height:28px;accent-color:#3B82F6}
+#guide p{margin:8px 0;min-height:88px}
+@media(max-width:760px){main{grid-template-columns:minmax(0,1fr);padding:10px}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Phantom Jams: The Physics of Shockwave Traffic</h1><p>No crash, no roadworks. Tap any vehicle and watch the jam travel backward.</p></header>
+<div class="col">
+<section><canvas id="ring" aria-label="Circular highway with vehicles"></canvas>
+<div class="row"><button id="tap">Trigger brake tap</button><button id="pause">Pause</button><button id="rate">Time 3×</button><button id="mute">Mute</button><input id="vol" type="range" min="0" max="1" step=".01" value=".7" aria-label="Volume" style="width:110px"></div></section>
+<section><div class="row"><button id="vST" aria-pressed="true">Space-time</button><button id="vFD" aria-pressed="false">Flow-density</button></div><canvas id="plot"></canvas><small id="cap"></small></section>
+</div>
+<div class="col">
+<section id="metrics"><div><b id="mQ">0</b><span>Throughput, vehicles/min</span></div><div><b id="mV">0</b><span>Average speed, km/h</span></div><div><b id="mW">Stable</b><span>Shockwave speed</span></div><div><b id="mC">0%</b><span>Stopped ratio</span></div></section>
+<section><div class="row" id="presets"></div><div id="sliders"></div></section>
+<section id="guide"><h3>Explore and test</h3><div class="row" id="steps"></div><p id="text"></p><button id="act"></button></section>
+</div>
+</main>
+<script>
+"use strict";
+const $=id=>document.getElementById(id),L=1000,LEN=5,H=1/60,TAU=Math.PI*2;
+const P={n:22,delay:.25,T:1.5,v0:100,a:1.4,mix:0},G={...P};
+const marks=[];
+let cars=[],tracked,time=0,acc=0,paused=false,rate=3,view='st',lastCol=0,field=[],wave=0,fieldT=0,brakeSum=0;
+
+// ---------- Model: IDM with delayed perception ----------
+const car=(x,v)=>({x,v,a:0,brake:0,hist:[]});
+function init(){cars=[];for(let i=0;i<G.n;i++)cars.push(car(i*L/G.n,14));tracked=cars[0];}
+const gap=i=>{const n=cars.length;return cars[(i+1)%n].x+(i===n-1?L:0)-cars[i].x-LEN};
+function setCount(n){
+  while(cars.length<n){let k=0;for(let i=1;i<cars.length;i++)if(gap(i)>gap(k))k=i;
+    const g=gap(k);if(g<7)return;cars.splice(k+1,0,car(cars[k].x+LEN+(g-LEN)/2,cars[k].v));}
+  while(cars.length>n){let k=cars.length-1;if(cars[k]===tracked)k--;cars.splice(k,1);}
+}
+function step(){
+  for(const k of ['delay','T','v0','a'])P[k]+=(G[k]-P[k])*.02;
+  const n=cars.length,d=Math.round(P.delay/H);brakeSum=0;
+  cars.forEach((c,i)=>{
+    const l=cars[(i+1)%n],g=gap(i),m=G.mix/100;
+    c.auto=Math.floor((i+1)*m+1e-9)>Math.floor(i*m+1e-9); // spread evenly
+    c.hist.push([g,c.v,l.v]);if(c.hist.length>100)c.hist.shift();
+    const [s,v,vl]=c.hist[Math.max(0,c.hist.length-1-(c.auto?3:d))];
+    const am=c.auto?1.6:P.a,T=c.auto?Math.max(1.5,P.T):P.T;
+    const want=2+Math.max(0,v*T+v*(v-vl)/(2*Math.sqrt(am*2)));
+    let a=am*(1-Math.pow(v/(P.v0/3.6),4)-Math.pow(want/Math.max(s,.5),2));
+    a+=c.auto?.6*(l.v-c.v):(Math.random()-.5)*.6;
+    const closing=Math.max(0,c.v-l.v); // emergency reflex uses the true gap
+    if(g<2+closing*closing/10)a=Math.min(a,-5);
+    if(c.brake>0){c.brake-=H;a=Math.min(a,-4.5);}
+    c.a=Math.max(-9,Math.min(am,a));brakeSum+=Math.max(0,-c.a-1);
+  });
+  for(const c of cars){const v=Math.max(0,c.v+c.a*H);c.ox=c.x;c.x+=(c.v+v)/2*H;c.v=v;}
+  for(let p=0;p<2;p++)for(let i=n-1;i>=0;i--){const c=cars[i],g=gap(i);
+    if(g<.5){c.x=Math.max(c.ox,c.x-(.5-g));c.v=Math.min(c.v,cars[(i+1)%n].v);}}
+  time+=H;
+  if(time-lastCol>=.4){lastCol=time;column();}
+  if(time-fieldT>=1){fieldT=time;measureWave();}
+}
+// Wave speed: the shift that best aligns the speed field with the one 3 s earlier
+function speedField(){const pts=cars.map(c=>[c.x%L,c.v]).sort((a,b)=>a[0]-b[0]),f=[];let j=0;
+  for(let b=0;b<100;b++){const x=b*10;while(j<pts.length&&pts[j][0]<x)j++;
+    const q=pts[j%pts.length],p=pts[(j-1+pts.length)%pts.length];
+    const span=(q[0]-p[0]+L)%L||L,t=((x-p[0]+L)%L)/span;f.push(p[1]+(q[1]-p[1])*t);}return f;}
+function measureWave(){
+  const f=speedField();field.push(f);if(field.length<4)return;
+  const old=field.shift(),m=f.reduce((a,b)=>a+b)/100,sd=Math.sqrt(f.reduce((a,b)=>a+(b-m)**2,0)/100);
+  if(sd<2){wave=0;return;}
+  let best=0,err=1e18;
+  for(let s=-20;s<=5;s++){let e=0;for(let b=0;b<100;b++)e+=(f[b]-old[(b-s+100)%100])**2;if(e<err){err=e;best=s;}}
+  const w=Math.max(0,-best*10/3*3.6);wave=wave?wave*.7+w*.3:w;
+}
+// ---------- Rendering ----------
+const ring=$('ring'),plot=$('plot'),st=document.createElement('canvas');st.width=600;st.height=260;
+const sx=st.getContext('2d');sx.fillStyle='#060A12';sx.fillRect(0,0,600,260);
+const color=c=>c.v<1.5?'#EF4444':c.a<-1||c.brake>0?'#8B5CF6':c.v>P.v0/3.6*.7?'#22D3EE':'#3B82F6';
+function column(){sx.drawImage(st,-2,0);sx.fillStyle='#060A12';sx.fillRect(598,0,2,260);
+  for(const c of cars){sx.fillStyle=c===tracked?'#fff':color(c);sx.fillRect(598,257-(c.x%L)/L*254,2,c===tracked?3:2.5);}}
+function fit(cv){const r=cv.getBoundingClientRect(),d=devicePixelRatio||1,w=Math.round(r.width*d),h=Math.round(r.height*d);
+  if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}const x=cv.getContext('2d');x.setTransform(d,0,0,d,0,0);x.clearRect(0,0,r.width,r.height);return[x,r.width,r.height];}
+const ang=c=>(c.x%L)/L*TAU-Math.PI/2;
+function arc(x,cx,cy,r,a,b,col,w){x.beginPath();x.arc(cx,cy,r,a,b);x.strokeStyle=col;x.lineWidth=w;x.stroke();}
+function drawRing(){
+  const [x,w,h]=fit(ring),cx=w/2,cy=h/2,R=Math.min(w,h)/2-26,rw=Math.max(18,R*.11);
+  arc(x,cx,cy,R,0,TAU,'#111A2C',rw);arc(x,cx,cy,R+rw/2,0,TAU,'#2b3a55',1);arc(x,cx,cy,R-rw/2,0,TAU,'#2b3a55',1);
+  x.font='10px IBM Plex Sans,sans-serif';x.textAlign='center';x.textBaseline='middle';x.fillStyle='#64748B';
+  for(let i=0;i<72;i++){const a=i/72*TAU-Math.PI/2,r=R+rw/2+3;x.strokeStyle='#1E293B';x.lineWidth=1;x.beginPath();
+    x.moveTo(cx+Math.cos(a)*r,cy+Math.sin(a)*r);x.lineTo(cx+Math.cos(a)*(r+(i%9?3:7)),cy+Math.sin(a)*(r+(i%9?3:7)));x.stroke();
+    if(i%18===0)x.fillText(i/72*L+' m',cx+Math.cos(a)*(R-rw/2-20),cy+Math.sin(a)*(R-rw/2-20));}
+  const len=Math.min(.085,TAU/cars.length*.55);
+  if(wave>1){const mean=cars.reduce((s,c)=>s+c.v,0)/cars.length;
+    cars.forEach((c,i)=>{if(c.v<mean*.6){const a=ang(c);x.globalAlpha=.4;arc(x,cx,cy,R,a-len/2,a+(gap(i)+LEN)/L*TAU,'#8B5CF6',rw*1.15);x.globalAlpha=1;}});
+    const s=ang(cars.reduce((p,c)=>c.v<p.v?c:p)),r=R-rw/2-7,e=s-.45;
+    arc(x,cx,cy,r,e,s,'#8B5CF6',2);
+    const px=cx+Math.cos(e)*r,py=cy+Math.sin(e)*r,tx=Math.sin(e),ty=-Math.cos(e);
+    x.beginPath();x.moveTo(px+tx*9,py+ty*9);x.lineTo(px+ty*5,py-tx*5);x.lineTo(px-ty*5,py+tx*5);x.fillStyle='#8B5CF6';x.fill();}
+  for(const c of cars){const a=ang(c),col=color(c);
+    x.globalAlpha=.25;arc(x,cx,cy,R,a-len/2-c.v*.003,a-len/2,col,3);x.globalAlpha=1;
+    if(c.a<-1){x.shadowColor='#EF4444';x.shadowBlur=12;arc(x,cx,cy,R,a-len/2-.008,a-len/2,'#EF4444',rw*.45);x.shadowBlur=0;}
+    arc(x,cx,cy,R,a-len/2,a+len/2,col,rw*.45);arc(x,cx,cy,R,a+len/4,a+len/2.6,'#E2E8F0',rw*.3);
+    if(c.auto){x.beginPath();x.arc(cx+Math.cos(a)*R,cy+Math.sin(a)*R,2.5,0,TAU);x.fillStyle='#fff';x.fill();}
+    if(c===tracked){x.beginPath();x.arc(cx+Math.cos(a)*R,cy+Math.sin(a)*R,rw*.75,0,TAU);x.strokeStyle='#22D3EE';x.lineWidth=1.5;x.stroke();}}
+  x.fillStyle='#8A9BB5';x.font='12px IBM Plex Sans,sans-serif';x.fillText('Tracked vehicle',cx,cy-28);
+  x.fillStyle='#22D3EE';x.font='500 34px IBM Plex Sans,sans-serif';x.fillText(Math.round(tracked.v*3.6)+' km/h',cx,cy+2);
+  x.fillStyle='#8A9BB5';x.font='12px IBM Plex Sans,sans-serif';x.fillText('Traffic moves clockwise',cx,cy+30);
+  if(wave>1){x.fillStyle='#A78BFA';x.fillText('Jam moving counterclockwise',cx,cy+48);}
+}
+function drawPlot(){
+  const [x,w,h]=fit(plot);
+  if(view==='st'){const l=38,pw=w-l-4,ph=h-24,TX=t=>l+pw-(time-t)/120*pw,Y=p=>4+ph*(257-p/L*254)/260;
+    x.drawImage(st,l,4,pw,ph);x.font='10px sans-serif';x.fillStyle='#8A9BB5';
+    x.fillText('1000 m',0,12);x.fillText('0 m',14,ph+2);x.fillText('−120 s',l,h-6);x.fillText('−60 s',l+pw/2-12,h-6);x.fillText('now',w-24,h-6);
+    x.save();x.beginPath();x.rect(l,4,pw,ph);x.clip();x.setLineDash([3,4]);x.lineWidth=1;
+    for(const t of marks){x.strokeStyle='#E2E8F0';x.beginPath();x.moveTo(TX(t),4);x.lineTo(TX(t),ph+4);x.stroke();x.fillText('tap',TX(t)+3,14);}
+    if(wave>1){const p=cars.reduce((a,c)=>c.v<a.v?c:a).x%L,u=wave/3.6,dt=Math.min(30,(L-p)/u);
+      x.strokeStyle='#C4B5FD';x.lineWidth=2;x.setLineDash([7,4]);x.beginPath();x.moveTo(TX(time-dt),Y(p+u*dt));x.lineTo(TX(time),Y(p));x.stroke();}
+    x.restore();
+    $('cap').textContent=wave>1?'Dashed violet slope: jam moving backward at about '+Math.round(wave)+' km/h.':'Car paths rise to the right. Jam bands falling to the right move backward.';return;}
+  const X=k=>30+k/100*(w-40),Y=q=>h-18-q/50*(h-28);
+  x.strokeStyle='#1E293B';x.beginPath();x.moveTo(30,6);x.lineTo(30,h-18);x.lineTo(w-6,h-18);x.stroke();
+  x.fillStyle='#8A9BB5';x.font='10px sans-serif';x.fillText('veh/min',2,10);x.fillText('density, veh/km',w-90,h-4);
+  for(const t of [0,25,50,75])x.fillText(t,X(t)-4,h-4);for(const t of [20,40])x.fillText(t,10,Y(t));
+  x.beginPath();const v0=P.v0/3.6;
+  for(let v=0;v<v0*.995;v+=v0/150){const s=(2+v*P.T)/Math.sqrt(1-(v/v0)**4),k=1000/(s+LEN);x.lineTo(X(Math.min(100,k)),Y(k*v*.06));}
+  x.strokeStyle='#3B82F6';x.lineWidth=1.5;x.stroke();
+  cars.forEach((c,i)=>{const k=1000/(gap(i)+LEN);x.fillStyle=c===tracked?'#fff':color(c);x.fillRect(X(Math.min(100,k))-2,Y(Math.min(50,k*c.v*.06))-2,4,4);});
+  $('cap').textContent='Curve: steady-state flow. Dots: each vehicle’s local state. A wide spread means stop-and-go.';
+}
+function metrics(){
+  const n=cars.length||1,m=cars.reduce((s,c)=>s+c.v,0)/n;
+  $('mQ').textContent=(n/L*m*60).toFixed(1);$('mV').textContent=Math.round(m*3.6);
+  $('mW').textContent=wave>1?Math.round(wave)+' km/h ←':'Stable';
+  $('mC').textContent=Math.round(cars.filter(c=>c.v<1.5).length/n*100)+'%';
+  sound(m);
+}
+
+// ---------- Sound ----------
+let au,muted=false;
+function startAudio(){
+  if(au){au.c.resume();return;}
+  const C=window.AudioContext||window.webkitAudioContext;if(!C)return;
+  const c=new C(),master=c.createGain(),lp=c.createBiquadFilter(),hg=c.createGain(),tg=c.createGain();
+  const buf=c.createBuffer(1,c.sampleRate*4,c.sampleRate),d=buf.getChannelData(0);let b=0;
+  for(let i=0;i<d.length;i++){b=(b+.02*(Math.random()*2-1))/1.02;d[i]=b*3;}
+  const noise=c.createBufferSource();noise.buffer=buf;noise.loop=true;lp.type='lowpass';lp.frequency.value=200;hg.gain.value=1;
+  noise.connect(lp).connect(hg).connect(master);noise.start();
+  const o=c.createOscillator();o.type='triangle';o.frequency.value=110;tg.gain.value=0;o.connect(tg).connect(master);o.start();
+  master.gain.value=0;master.connect(c.destination);au={c,master,lp,tg};
+}
+function sound(m){if(!au)return;const t=au.c.currentTime;
+  au.master.gain.setTargetAtTime(muted||paused?0:+$('vol').value,t,.2);
+  au.lp.frequency.setTargetAtTime(400+m*45,t,.4);
+  au.tg.gain.setTargetAtTime(Math.min(.25,brakeSum*.012)*(.7+.3*Math.sin(time*7)),t,.12);}
+addEventListener('click',startAudio);addEventListener('touchend',startAudio);addEventListener('keydown',startAudio);
+
+// ---------- Controls ----------
+const S=[['n','Vehicle density',15,65,1,' vehicles'],['delay','Reaction delay',0,1.2,.05,' s'],['T','Safe headway',.8,2.5,.1,' s'],['v0','Target cruise speed',40,130,5,' km/h'],['mix','Autonomous vehicles',0,100,5,'%']];
+for(const [k,name,lo,hi,s] of S){$('sliders').insertAdjacentHTML('beforeend',`<label for="${k}">${name}<span id="o${k}"></span></label><input type="range" id="${k}" min="${lo}" max="${hi}" step="${s}">`);
+  $(k).oninput=e=>{G[k]=+e.target.value;if(k==='n')setCount(G.n);sync();mark(-1);};}
+function sync(){for(const [k,,,,s,u] of S){$(k).value=G[k];$('o'+k).textContent=(s<1?G[k].toFixed(s<.1?2:1):G[k])+u;}}
+const presets=[['Free-flow highway',{n:20,delay:.2,T:1.6,v0:100,a:1.5,mix:0}],['Critical threshold',{n:36,delay:.45,T:1.3,v0:90,a:1,mix:0}],['Phantom jam wave',{n:50,delay:.8,T:1.2,v0:100,a:.8,mix:0}],['Harmonized flow',{mix:100}]];
+function mark(i){[...$('presets').children].forEach((b,j)=>b.setAttribute('aria-pressed',i===j));}
+function preset(i){Object.assign(G,presets[i][1]);setCount(G.n);sync();mark(i);if(i===2)setTimeout(brake,800);}
+presets.forEach((p,i)=>{const b=document.createElement('button');b.textContent=p[0];b.onclick=()=>preset(i);$('presets').append(b);});
+function brake(c){c=c&&c.hist?c:tracked;c.brake=1.6;marks.push(time);if(marks.length>12)marks.shift();if(paused)$('pause').click();}
+const steps=[
+ ['Laminar flow','With wide gaps, a driver can absorb a small slowdown before the next driver must react strongly. The ripple fades.','Load free flow and tap',()=>{preset(0);setTimeout(brake,1200)}],
+ ['Critical edge','Add vehicles and delay. Gaps shrink, and the flow enters a fragile zone: it can look smooth, yet one disturbance may grow.','Push to critical density',()=>preset(1)],
+ ['Backward wave','Each late driver brakes a little harder than the one ahead. The jam moves upstream while every car still drives forward. Watch the space-time bands.','Create a dense wave',()=>{preset(2)}],
+ ['Dissolve the jam','Autonomous cars (white dots) react fast and match speeds, damping the wave. Density stays the same. Try the slider to find how few are enough.','Make every car autonomous',()=>preset(3)]];
+function show(i){const s=steps[i];$('text').textContent=s[1];$('act').textContent=s[2];$('act').onclick=s[3];[...$('steps').children].forEach((b,j)=>b.setAttribute('aria-pressed',i===j));}
+steps.forEach((s,i)=>{const b=document.createElement('button');b.textContent=(i+1)+'. '+s[0];b.onclick=()=>show(i);$('steps').append(b);});
+ring.addEventListener('click',e=>{const r=ring.getBoundingClientRect(),dx=e.clientX-r.left-r.width/2,dy=e.clientY-r.top-r.height/2,R=Math.min(r.width,r.height)/2-26;
+  if(Math.abs(Math.hypot(dx,dy)-R)>36)return;const a=Math.atan2(dy,dx);
+  const dist=c=>Math.abs(Math.atan2(Math.sin(ang(c)-a),Math.cos(ang(c)-a)));
+  tracked=cars.reduce((p,c)=>dist(c)<dist(p)?c:p);brake(tracked);});
+$('tap').onclick=()=>brake();
+$('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'Resume':'Pause';};
+$('rate').onclick=()=>{rate=rate===1?3:rate===3?6:1;$('rate').textContent='Time '+rate+'×';};
+$('mute').onclick=()=>{muted=!muted;$('mute').textContent=muted?'Unmute':'Mute';};
+for(const [id,v] of [['vST','st'],['vFD','fd']])$(id).onclick=()=>{view=v;$('vST').setAttribute('aria-pressed',v==='st');$('vFD').setAttribute('aria-pressed',v==='fd');};
+
+init();sync();mark(0);show(0);
+let last=performance.now(),tick=0;
+requestAnimationFrame(function loop(now){
+  const dt=Math.max(0,Math.min(.05,(now-last)/1000));last=now;
+  if(!paused){acc+=dt*rate;while(acc>=H){step();acc-=H;}}
+  drawRing();drawPlot();if(tick++%8===0)metrics();
+  requestAnimationFrame(loop);
+});
+</script>
+</body>
+</html>
